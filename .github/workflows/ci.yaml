@@ -1,0 +1,75 @@
+  name: CI Pipeline
+
+  on:
+    push:
+      branches: [prod, preprod, stagging, dev]
+    pull_request:
+      branches: [prod, preprod, stagging, dev]
+
+  env:
+    REGISTRY: ghcr.io
+
+  jobs:
+    build-and-push-docker-images:
+      runs-on: ubuntu-latest
+      permissions:
+        contents: read
+        packages: write
+      steps:
+        - name: Checkout code
+          uses: actions/checkout@v4
+
+        - name: Set lower-case image name and tag
+          run: |
+            echo "IMAGE_NAME=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+            echo "TAG=${{ github.ref_name }}-${{ github.sha }}" >> $GITHUB_ENV
+
+        - name: Login to GHCR
+          run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ${{ env.REGISTRY }} -u ${{ github.actor }} --password-stdin
+
+        - name: Build Docker Images
+          run: |
+            docker build -f order-service/dockerfile -t $REGISTRY/$IMAGE_NAME/order-service:$TAG order-service
+            docker build -f product-service/dockerfile -t $REGISTRY/$IMAGE_NAME/product-service:$TAG product-service
+
+        - name: Push Docker Images
+          run: |
+            docker push $REGISTRY/$IMAGE_NAME/order-service:$TAG
+            docker push $REGISTRY/$IMAGE_NAME/product-service:$TAG
+        
+        - name: Checkout another repository
+          uses: actions/checkout@v4
+          with:
+            repository: 'SAMIHSaad/ArgoCDRep'
+            path: 'ArgoCDRep'
+            token: ${{ secrets.PAT }}
+        - name: Setup Kustomize
+          run: |
+            curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+            sudo mv kustomize /usr/local/bin/
+            
+        - name: Debug repo structure
+          run: |
+            echo "Workspace contents:"
+            ls -la
+            echo "ArgoCDRep contents:"
+            ls -la ArgoCDRep || echo "ArgoCDRep folder doesn't exist"
+            find ArgoCDRep -maxdepth 2
+          
+        - name: Update Kustomize Images Tags
+          run : |
+            cd ArgoCDRep/order-service
+            kustomize edit set image order-service:placeholder=$REGISTRY/$IMAGE_NAME/order-service:$TAG
+
+            cd ../product-service
+            kustomize edit set image product-service:placeholder=$REGISTRY/$IMAGE_NAME/product-service:$TAG
+        - name: Commit and push to ArgoCD Repository
+          run : |
+            cd ArgoCDRep
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add .
+            git commit -m "chore: update image tags to ${{ env.TAG }}"
+            git push origin main
+          
+          
